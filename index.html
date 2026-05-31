@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>班表轉換為 Google 日曆</title>
+    <!-- 引入 Tailwind CSS 用於快速樣式設定 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 SheetJS (xlsx) 函式庫，用來在瀏覽器中讀取 Excel 檔案 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #f3f4f6; }
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.9);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.05);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <div class="glass-panel w-full max-w-2xl rounded-2xl p-8 shadow-xl">
+        <h1 class="text-3xl font-bold text-gray-800 mb-2 text-center">班表轉 Google 日曆小工具 📅</h1>
+        <p class="text-gray-500 text-center mb-8">上傳公司排班表 (Excel)，一鍵匯出 iPhone/Google 日曆可用的 CSV 檔</p>
+
+        <!-- 檔案上傳區塊 -->
+        <div class="mb-6">
+            <label for="fileUpload" class="flex flex-col items-center justify-center w-full h-48 border-2 border-dashed border-blue-300 rounded-xl cursor-pointer bg-blue-50 hover:bg-blue-100 transition-colors">
+                <div class="flex flex-col items-center justify-center pt-5 pb-6">
+                    <svg class="w-12 h-12 text-blue-500 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
+                    <p class="mb-2 text-sm text-gray-700 font-semibold">點擊或拖曳上傳 Excel 班表 (.xlsx)</p>
+                    <p class="text-xs text-gray-500">（系統將在瀏覽器內自動處理，資料不外洩）</p>
+                </div>
+                <input id="fileUpload" type="file" class="hidden" accept=".xlsx, .xls" />
+            </label>
+        </div>
+
+        <!-- 員工選擇區塊 (預設隱藏，上傳後顯示) -->
+        <div id="employeeSelectContainer" class="hidden mb-6">
+            <label for="employeeSelect" class="block text-sm font-medium text-gray-700 mb-2">請選擇要匯出班表的員工：</label>
+            <select id="employeeSelect" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5">
+                <option value="">請選擇...</option>
+            </select>
+        </div>
+
+        <!-- 狀態與提示訊息 -->
+        <div id="statusMessage" class="hidden mb-6 p-4 rounded-lg text-sm"></div>
+
+        <!-- 匯出按鈕 -->
+        <div class="flex justify-center">
+            <button id="exportBtn" disabled class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-8 rounded-full shadow-lg opacity-50 cursor-not-allowed transition-all transform active:scale-95 disabled:active:scale-100 disabled:hover:bg-blue-500">
+                產生並下載行事曆 CSV
+            </button>
+        </div>
+        
+        <!-- 使用教學 -->
+        <div class="mt-8 pt-6 border-t border-gray-200">
+            <h3 class="font-semibold text-gray-700 mb-2">📱 iPhone 匯入教學：</h3>
+            <ol class="list-decimal list-inside text-sm text-gray-600 space-y-1">
+                <li>下載 CSV 檔後，用電腦前往 <a href="https://calendar.google.com/" target="_blank" class="text-blue-500 hover:underline">Google 日曆網頁版</a></li>
+                <li>點擊右上角「齒輪圖示(設定)」>「匯入及匯出」</li>
+                <li>上傳剛下載的檔案，選擇要匯入的日曆並點擊「匯入」</li>
+                <li>手機打開「行事曆」App 重新整理即可看到班表！</li>
+            </ol>
+        </div>
+    </div>
+
+<script>
+    // 取得 DOM 元素
+    const fileUpload = document.getElementById('fileUpload');
+    const employeeSelectContainer = document.getElementById('employeeSelectContainer');
+    const employeeSelect = document.getElementById('employeeSelect');
+    const exportBtn = document.getElementById('exportBtn');
+    const statusMessage = document.getElementById('statusMessage');
+
+    // 儲存解析後的班表資料
+    let parsedData = null;
+    
+    // 定義要跳過的假別關鍵字
+    const skipKeywords = ['例假日', '假日／休息日', '節日', 'nan', ''];
+
+    // 輔助函式：顯示訊息
+    function showMessage(text, type = 'info') {
+        statusMessage.classList.remove('hidden', 'bg-blue-100', 'text-blue-800', 'bg-red-100', 'text-red-800', 'bg-green-100', 'text-green-800');
+        statusMessage.textContent = text;
+        
+        if (type === 'error') {
+            statusMessage.classList.add('bg-red-100', 'text-red-800');
+        } else if (type === 'success') {
+            statusMessage.classList.add('bg-green-100', 'text-green-800');
+        } else {
+            statusMessage.classList.add('bg-blue-100', 'text-blue-800');
+        }
+    }
+
+    // 處理檔案上傳事件
+    fileUpload.addEventListener('change', function(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        showMessage('正在解析 Excel 檔案...', 'info');
+        
+        const reader = new FileReader();
+        
+        reader.onload = function(e) {
+            try {
+                // 使用 SheetJS 解析 Excel
+                const data = new Uint8Array(e.target.result);
+                const workbook = XLSX.read(data, {type: 'array'});
+                
+                // 假設資料在第一個工作表
+                const firstSheetName = workbook.SheetNames[0];
+                const worksheet = workbook.Sheets[firstSheetName];
+                
+                // 將工作表轉換為二維陣列 (JSON，header: 1 代表回傳陣列的陣列)
+                const jsonData = XLSX.utils.sheet_to_json(worksheet, {header: 1, defval: ""});
+                
+                // 分析資料結構 (基於先前對 "7月班.xlsx" 的了解)
+                // 假設第 5 列 (index 4) 是日期
+                // 假設第 7 列 (index 6) 開始是員工排班資料
+                
+                if (jsonData.length < 7) {
+                    throw new Error("表格格式不符預期，找不到足夠的資料列。");
+                }
+
+                parsedData = {
+                    days: jsonData[4],
+                    employees: []
+                };
+
+                // 清空下拉選單
+                employeeSelect.innerHTML = '<option value="">請選擇...</option>';
+                let employeeCount = 0;
+
+                // 從第 7 列開始找員工 (index 6)
+                for (let i = 6; i < jsonData.length; i++) {
+                    const row = jsonData[i];
+                    // 假設第 3 欄 (index 2) 是員工姓名
+                    const empName = row[2];
+                    
+                    if (empName && typeof empName === 'string' && empName.trim() !== '') {
+                        const cleanName = empName.replace(/\n/g, ' ').trim();
+                        parsedData.employees.push({
+                            rowIndex: i,
+                            name: cleanName,
+                            shifts: row
+                        });
+                        
+                        // 加入下拉選單
+                        const option = document.createElement('option');
+                        option.value = employeeCount; // 使用陣列 index 作為 value
+                        option.textContent = cleanName;
+                        employeeSelect.appendChild(option);
+                        employeeCount++;
+                    }
+                }
+
+                if (employeeCount === 0) {
+                    throw new Error("找不到任何員工資料，請確認表格格式是否相符。");
+                }
+
+                // 顯示下拉選單
+                employeeSelectContainer.classList.remove('hidden');
+                showMessage(`解析成功！共找到 ${employeeCount} 位員工，請選擇要匯出的對象。`, 'success');
+                
+            } catch (error) {
+                console.error(error);
+                showMessage(`解析失敗: ${error.message}`, 'error');
+                employeeSelectContainer.classList.add('hidden');
+                exportBtn.disabled = true;
+                exportBtn.classList.add('opacity-50', 'cursor-not-allowed');
+            }
+        };
+
+        reader.readAsArrayBuffer(file);
+    });
+
+    // 處理選擇員工事件
+    employeeSelect.addEventListener('change', function(e) {
+        if (e.target.value !== "") {
+            exportBtn.disabled = false;
+            exportBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+        } else {
+            exportBtn.disabled = true;
+            exportBtn.classList.add('opacity-50', 'cursor-not-allowed');
+        }
+    });
+
+    // 處理匯出 CSV 事件
+    exportBtn.addEventListener('click', function() {
+        const empIndex = employeeSelect.value;
+        if (empIndex === "" || !parsedData) return;
+
+        const employee = parsedData.employees[empIndex];
+        const days = parsedData.days;
+        const shifts = employee.shifts;
+        
+        // 準備 CSV 內容
+        // Google 日曆需要的欄位標題
+        const csvHeader = ["Subject", "Start Date", "Start Time", "End Date", "End Time", "All Day Event", "Description"];
+        const csvRows = [csvHeader];
+        
+        let eventsAdded = 0;
+
+        // 遍歷每一天 (假設日期是從第 4 欄 index 3 開始)
+        for (let i = 3; i < days.length; i++) {
+            const dayVal = days[i];
+            
+            if (dayVal === undefined || dayVal === null || dayVal === "") continue;
+            
+            const dayNum = parseInt(dayVal);
+            if (isNaN(dayNum)) continue;
+            
+            // 日期邏輯：這個需要根據你的實際報表微調
+            // 先前分析 7月班.xlsx 是 2026/06 (前30天) 和 2026/07 (後5天)
+            // 這裡寫一個簡單通用的判斷：如果看到數字變小，代表換月了
+            
+            // 由於在瀏覽器端很難精確知道年份月份，我們簡單用假定的年份，
+            // 或更好的是讓使用者選，但為了簡化，我們先硬刻 2026 年 6 月開始
+            // （你可以未來在畫面上加個「起始年月」的輸入框）
+            
+            let currentYear = 2026;
+            let currentMonth = 6;
+            
+            // 判斷是否跨月 (簡單邏輯：如果今天的號碼比上一個查到的號碼小很多，通常是換月了)
+            // 這裡簡化處理，直接根據 index 判斷 (符合你原本的表格結構)
+            if (i > 32) { 
+                currentMonth = 7;
+            }
+
+            const dateStr = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+            
+            let shiftVal = String(shifts[i] || "").trim();
+            
+            // 跳過沒班或放假的日子
+            if (skipKeywords.includes(shiftVal) || shiftVal.toLowerCase() === 'nan') {
+                continue;
+            }
+            
+            shiftVal = shiftVal.replace(/\n/g, ' ');
+            
+            // 建立一行資料
+            const row = [
+                `上班 (${shiftVal})`,           // Subject
+                dateStr,                        // Start Date
+                "",                             // Start Time
+                dateStr,                        // End Date
+                "",                             // End Time
+                "TRUE",                         // All Day Event
+                `${employee.name} 班別: ${shiftVal}` // Description
+            ];
+            
+            csvRows.push(row);
+            eventsAdded++;
+        }
+        
+        if (eventsAdded === 0) {
+            showMessage(`沒有找到 ${employee.name} 的有效排班資料。`, 'error');
+            return;
+        }
+
+        // 產生 CSV 字串 (加上 BOM 以防中文亂碼)
+        const csvContent = "\uFEFF" + csvRows.map(e => e.map(item => `"${item}"`).join(",")).join("\n");
+        
+        // 觸發下載
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.setAttribute("href", url);
+        link.setAttribute("download", `${employee.name}_班表日曆匯入.csv`);
+        link.style.visibility = 'hidden';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        
+        showMessage(`已成功下載「${employee.name}」的班表！(共 ${eventsAdded} 天)`, 'success');
+    });
+
+</script>
+</body>
+</html>
